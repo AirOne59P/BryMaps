@@ -4,6 +4,25 @@ Reverse-engineered by round-tripping the device's own map files: BryMaps can unp
 `.dat` on a device and repack it **byte-for-byte identically** (verified on the factory
 Taiwan, New Zealand and South Africa maps), which is the proof the format below is correct.
 
+Two layouts are known. Both share the container, index and tile encoding described below:
+
+| | `P??00` | `U??01` |
+|---|---|---|
+| seen on | Aero 60 | Rider 450 (France, Belgium, built October 2018) |
+| version word at offset 6 | `0x0001` | `0x0101` |
+| block 1 | z9 + z12: roads, water, borders | z9 + **z14**: `transportation` only |
+| block 2 | z9-z12: places | z9-z12: places |
+| block 3 | z14: paths and tracks | **z12**: `water`, `waterway`, `boundary` |
+
+The first letter may stand for Preload / Update; that is a guess. BryMaps builds the layout of the
+maps already on the connected device and refuses to install the other one.
+
+In `U??01` maps every z14 road carries `ramp` and `oneway`, even when 0. In the 956 factory tiles
+examined, no line exceeds 122 points (29 at z9) and no polygon 250. Planetiler merges the roads of a
+tile into features of several thousand points, so BryMaps cuts them back to that size. Factory maps
+also fill their whole bounding rectangle, neighbouring countries included: overlapping maps then
+agree. BryMaps does the same with the neighbouring regions you select.
+
 ## File layout
 
 Maps live in `MAP/Preload/` and `MAP/Update/`, named `{xmin}-{ymin}-{xmax}-{ymax}-{name}.dat`
@@ -20,6 +39,8 @@ offset 0   6   "P" + <2-char region code> + "00"     e.g. "PCTW00" (Taiwan)
 Each **block** is an 80-byte header; at `+36` an array of `u32` zoom slots, one per zoom level
 starting at z9 (`slot[z-9]`), giving the byte offset (relative to the block) of that zoom's
 **section**, or 0 if absent.
+
+For `P??00`:
 
 - block 1: z9 (major roads) + z12 (all roads) — the base map
 - block 2: z9–z12 — `place` labels
@@ -73,7 +94,7 @@ device's own tiles use `int_value`).
 
 `engine/bryton_build.py` produces exactly this from a Planetiler OpenMapTiles `.mbtiles`.
 
-### z12 base-map density (`--z12` / `--detail`)
+### z12 base-map density (`--detail`, `P??00` only)
 
 - `native` (default): Planetiler's own z12 tiles. Contains residential and unclassified streets,
   but **no `service` roads**, which OpenMapTiles only starts at z13. Lightest, renders fastest.

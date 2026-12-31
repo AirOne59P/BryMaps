@@ -162,3 +162,48 @@ def test_double_click_starts_one_job(monkeypatch):
         b._start("x", lambda: n.append(1) or str(gate.wait(5)))
     gate.set()
     assert b._lock.acquire(timeout=5) and n == [1]
+
+
+def test_layout_follows_the_device(region, dat, device, tmp_path):
+    out = tmp_path / "u"
+    out.mkdir()
+    u = Path(bb.build(region("u.mbtiles"), out, "test", "CTT", BOUNDS, log=QUIET, layout="U01"))
+    assert (core.map_layout(dat), core.map_layout(u), core.map_layout(device / "MAP/Preload/old.dat")) == ("P00", "U01", None)
+    assert core.device_layout(device) is None
+    core.install(u, device, QUIET)
+    assert core.device_layout(device) == "U01"
+    with pytest.raises(RuntimeError, match="layout"):
+        core.install(dat, device, QUIET)
+
+
+def test_unknown_detail_for_a_layout_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="does not exist"):
+        core.build_map([], tmp_path, detail="z13", layout="U01")
+
+
+def test_install_points_at_an_older_map_of_the_same_region(dat, device):
+    (device / "MAP/Update/1-1-2-2-test.dat").write_bytes(b"x")
+    seen = []
+    core.install(dat, device, seen.append)
+    assert any("1-1-2-2-test.dat" in s for s in seen)
+
+
+def test_other_bounds_reuse_rendered_tiles_and_failures_keep_them(tmp_path, monkeypatch):
+    pbf = tmp_path / "r.osm.pbf"
+    pbf.write_bytes(b"osm")
+    runs, code = [], [0]
+
+    def popen(cmd, **k):
+        out = next(a.split("=", 1)[1] for a in cmd if a.startswith("--output="))
+        Path(out).write_bytes(b"tiles %d" % len(runs))
+        runs.append(cmd)
+        return SimpleNamespace(stdout=[], wait=lambda: code[0])
+    monkeypatch.setattr(core.subprocess, "Popen", popen)
+    monkeypatch.setattr(core, "find_java", lambda: "java")
+    monkeypatch.setattr(core, "fetch_planetiler", lambda *a: "jar")
+    out = core.run_planetiler(pbf, "r", QUIET, (0, 0, 1, 1))
+    assert core.run_planetiler(pbf, "r", QUIET, (0, 0, 1, 1)) == out and len(runs) == 1
+    code[0] = 1
+    with pytest.raises(RuntimeError):
+        core.run_planetiler(pbf, "r", QUIET, (0, 0, 2, 2))
+    assert out.read_bytes() == b"tiles 0" and len(list(out.parent.glob("r*mbtiles"))) == 1

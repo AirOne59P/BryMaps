@@ -319,12 +319,24 @@ ApplicationWindow {
                         color: Theme.mutedText; font.pixelSize: Theme.fontSizeCaption
                     }
                     ComboBox {
+                        id: layoutBox
+                        Layout.fillWidth: true
+                        textRole: "text"; valueRole: "value"
+                        enabled: Backend.deviceLayout === ""     // a connected device decides
+                        model: [{ value: "P00", text: qsTr("Aero 60 map format") },
+                                { value: "U01", text: qsTr("Rider 450 map format") }]
+                        currentIndex: Backend.deviceLayout === "U01" ? 1 : 0
+                    }
+                    ComboBox {
                         id: detail
                         Layout.fillWidth: true
                         textRole: "text"; valueRole: "value"
-                        model: [{ value: "native", text: qsTr("Standard detail (fastest)") },
-                                { value: "service", text: qsTr("+ service roads") },
-                                { value: "z13", text: qsTr("Denser streets (slower)") }]
+                        model: layoutBox.currentIndex === 1
+                               ? [{ value: "full", text: qsTr("Everything") },
+                                  { value: "bike", text: qsTr("Cycling (no pavements or car parks)") }]
+                               : [{ value: "native", text: qsTr("Standard detail (fastest)") },
+                                  { value: "service", text: qsTr("+ service roads") },
+                                  { value: "z13", text: qsTr("Denser streets (slower)") }]
                     }
                     Button {
                         Layout.fillWidth: true; Layout.topMargin: Theme.spacingSmall
@@ -333,7 +345,7 @@ ApplicationWindow {
                         onClicked: Backend.build_region(win.selRegion.id,
                                        win.neighbours.filter(function(n) { return n.id !== win.selRegion.id })
                                                      .map(function(n) { return n.id }),
-                                       win.outDir, detail.currentValue)
+                                       win.outDir, layoutBox.currentValue, detail.currentValue)
                     }
                 }
             }

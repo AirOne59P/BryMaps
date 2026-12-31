@@ -30,7 +30,10 @@ def main():
     p.add_argument("--with", dest="neighbours", action="append", default=[], metavar="REGION")
     p.add_argument("--pbf", action="append", default=[],
                    help="URL or file to use instead of Geofabrik (repeat: region, then each --with)")
-    p.add_argument("--detail", choices=core.bryton_build.DETAIL_MODES, default="native")
+    p.add_argument("--layout", choices=["auto", *core.DETAILS], default="auto",
+                   help="map format: P00 (Aero 60), U01 (Rider 450), auto = as on the connected device")
+    p.add_argument("--detail", choices=sorted({d for v in core.DETAILS.values() for d in v}),
+                   help="P00: native, service, z13, z14 - U01: full, bike (no pavements or car parks)")
     p.add_argument("--bounds", help="west,south,east,north")
     p.add_argument("--name")
     p.add_argument("--code")
@@ -73,7 +76,12 @@ def main():
                 if a.pbf:
                     r["pbf"] = a.pbf[i]
                 todo.append(r)
-            path, date = core.build_map(todo, a.out, a.name, a.code, a.detail, bounds, log)
+            layout = a.layout
+            if layout == "auto":
+                dev = core.find_device()
+                layout = (core.device_layout(dev) if dev else None) or "P00"
+                log(f"Map format: {layout}" + ("" if dev else " (no device connected, use --layout to choose)"))
+            path, date = core.build_map(todo, a.out, a.name, a.code, a.detail, bounds, log, layout=layout)
             print(f"{path}\nOSM data: {date}")
     except (RuntimeError, ValueError, OSError) as e:
         sys.exit(f"error: {e}")

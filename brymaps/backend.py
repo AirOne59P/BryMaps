@@ -25,6 +25,7 @@ class Backend(QObject):
         self._lock = threading.Lock()
         self._device = None
         self._model = ""
+        self._layout = ""
         self._regions = []
         threading.Thread(target=self._load_regions, daemon=True).start()
         self.refresh_device()
@@ -41,6 +42,10 @@ class Backend(QObject):
     def _get_model(self):
         return self._model
     deviceModel = Property(str, _get_model, notify=deviceChanged)
+
+    def _get_layout(self):
+        return self._layout
+    deviceLayout = Property(str, _get_layout, notify=deviceChanged)
 
     def _log(self, msg):
         self.logLine.emit(msg.rstrip())
@@ -88,6 +93,7 @@ class Backend(QObject):
     def refresh_device(self):
         self._device = core.find_device()
         self._model = core.read_model(self._device) if self._device else ""
+        self._layout = (core.device_layout(self._device) or "") if self._device else ""
         self.deviceChanged.emit()
         if self._device:
             self._log(f"Device found at {self._device}" + (f" - {self._model}" if self._model else ""))
@@ -109,15 +115,15 @@ class Backend(QObject):
         self._start("Install", job)
 
     # ---- build ----
-    @Slot(str, "QVariantList", str, str)
-    def build_region(self, region_id, neighbours, dest, detail):
+    @Slot(str, "QVariantList", str, str, str)
+    def build_region(self, region_id, neighbours, dest, layout, detail):
         def job():
             by_id = {r["id"]: r for r in self._regions}
             try:
                 todo = [by_id[i] for i in [region_id, *neighbours]]
             except KeyError as e:
                 raise RuntimeError(f"Unknown region {e}") from None
-            path, date = core.build_map(todo, dest or str(core.app_cache() / "maps"), detail=detail,
+            path, date = core.build_map(todo, dest or str(core.app_cache() / "maps"), detail=detail, layout=layout,
                                         log=self._log, progress=self.progress.emit)
             self.mapBuilt.emit(path, date)
             return f"Built {Path(path).name} (OSM data: {date or 'unknown date'})"

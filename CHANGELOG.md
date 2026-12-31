@@ -5,6 +5,13 @@
 Not yet confirmed on a Rider 450. With default settings and no pond/dock in the area, the engine
 writes the same bytes as 0.1.0, the version tested on an Aero 60.
 
+### Rider 450
+- New `U??01` map layout, read from the factory maps of a Rider 450: roads and paths at z14, water
+  and borders at z12. 0.1.0 only knew the Aero 60 layout.
+- The layout follows the maps on the connected device; installing the wrong one is refused.
+- Lines and polygons are cut to the size found in factory maps; neighbours fill the rectangle.
+- "Cycling" detail without pavements, stairs and car park aisles.
+
 ### Fixed
 - Builds failed with Java 21: the app always fetched the latest Planetiler, which now needs
   Java 25. Planetiler is pinned to 0.10.2 and Java's version is checked up front.

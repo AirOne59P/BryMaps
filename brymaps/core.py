@@ -236,26 +236,34 @@ def run_planetiler(pbf, slug, log=print, bounds=None):
     if out.exists() and stamp.exists() and json.loads(stamp.read_text()) == want:
         log(f"Using vector tiles already generated: {out.name}")
         return out
-    stamp.unlink(missing_ok=True)
     java, jar = find_java(), fetch_planetiler(log)
     # shared base-data dir so the ~1.4 GB of Planetiler sources download once
     shared = app_cache() / "planetiler"
     shared.mkdir(exist_ok=True)
-    cmd = [java, java_heap(), "-jar", str(jar), f"--osm-path={Path(pbf).resolve()}", f"--output={out}",
+    part = out.with_name(f"{slug}.part.mbtiles")     # keep the previous tiles until these are complete
+    cmd = [java, java_heap(), "-jar", str(jar), f"--osm-path={Path(pbf).resolve()}", f"--output={part}",
            "--download", "--force", f"--only_layers={LAYERS}"]
     if bounds:
         cmd.append("--bounds={},{},{},{}".format(*bounds))
     log("Generating vector tiles with Planetiler (first run downloads ~1.4 GB of base data) ...")
     p = subprocess.Popen(cmd, cwd=shared, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, encoding="utf-8", errors="replace", bufsize=1)
-    last = []
+    last, cut = [], 0
     for line in p.stdout:
+        if "Missing location for node" in line:      # way cut by the edge of the extract: harmless
+            cut += 1
+            continue
         s = re.sub(r"\x1b\[[0-9;]*m", "", line).rstrip()
         last = (last + [s])[-15:]
         if any(k in s for k in ("INF", "ERR", "Exception")) and "argument:" not in s:
             log(s[-160:])
     if p.wait() != 0:
+        part.unlink(missing_ok=True)
         raise RuntimeError("Planetiler failed:\n" + "\n".join(last))
+    if cut:
+        log(f"{cut} warnings about ways cut at the edge of the extract (normal)")
+    stamp.unlink(missing_ok=True)
+    os.replace(part, out)
     stamp.write_text(json.dumps(want))
     return out
 
@@ -268,17 +276,26 @@ def osm_date(mbtiles):
         src.close()
 
 
-def build_map(regions, dest, name=None, code=None, detail="native", bounds=None,
-              log=print, progress=None):
-    """regions: [{id, name, pbf (URL or local path), bbox}]. The first one is the map; the others
-    only complete its border tiles. Returns (path of the .dat, date of the OSM data)."""
+DETAILS = {"P00": bryton_build.DETAIL_MODES, "U01": ("full", "bike")}
+
+
+def build_map(regions, dest, name=None, code=None, detail=None, bounds=None,
+              log=print, progress=None, layout="P00"):
+    """regions: [{id, name, pbf (URL or local path), bbox}]. The first one gives the map its name
+    and extent, the others complete it. Returns (path of the .dat, date of the OSM data)."""
+    detail = detail or DETAILS[layout][0]
+    if detail not in DETAILS[layout]:
+        raise ValueError(f"detail {detail!r} does not exist for {layout} maps "
+                         f"(choose from {', '.join(DETAILS[layout])})")
+    u01 = layout == "U01"
     tiles = []
     for r in regions:
         slug = bryton_build.check_name(r["id"])
         pbf = r["pbf"]
         pbf = fetch_pbf(pbf, slug, log, progress) if "://" in str(pbf) else Path(pbf)
-        # always bound the rendering: some mirrors ship overseas territories in the same file
-        tiles.append(run_planetiler(pbf, slug, log, bounds or r["bbox"]))
+        # Bound the rendering (some mirrors ship overseas territories in the same file), but to the
+        # region rather than to this map: another extent then reuses the tiles already rendered.
+        tiles.append(run_planetiler(pbf, slug, log, r["bbox"] or bounds))
     main = regions[0]
     bounds = bounds or main["bbox"]
     if not bounds:
@@ -287,8 +304,9 @@ def build_map(regions, dest, name=None, code=None, detail="native", bounds=None,
     log(f"Packing Bryton .dat (OSM data of {date or 'unknown date'}) ...")
     Path(dest).mkdir(parents=True, exist_ok=True)
     path = bryton_build.build(tiles[0], dest, name or main["id"].split("/")[-1],
-                              code or region_code(main["name"]), bounds, log=log, z12_mode=detail,
-                              neighbours=tiles[1:], progress=progress)
+                              code or region_code(main["name"]), bounds, log=log,
+                              z12_mode="native" if u01 else detail, bike=detail == "bike",
+                              layout=layout, fill=u01, neighbours=tiles[1:], progress=progress)
     return path, date
 
 
@@ -346,6 +364,26 @@ def read_model(dev) -> str:
     return ""
 
 
+def map_layout(path):
+    """"P00", "U01" or None if the file is not a known Bryton map."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(6)
+    except OSError:
+        return None
+    key = (h[:1] + h[4:6]).decode("latin-1")
+    return key if key in bryton_build.LAYOUTS else None
+
+
+def device_layout(dev):
+    """Layout to build for this device: the one of the maps it already carries, Update first."""
+    for s in ("Update", "Preload"):
+        found = {map_layout(f) for f in (Path(dev) / "MAP" / s).glob("*.dat")} - {None}
+        if found:
+            return "U01" if "U01" in found else "P00"
+    return None
+
+
 def backup(dev, dest_dir, log=print):
     dest = Path(dest_dir) / f"bryton-map-backup-{time.strftime('%Y%m%d-%H%M%S')}"
     files = [f for s in ("Preload", "Update") for f in (Path(dev) / "MAP" / s).rglob("*") if f.is_file()]
@@ -372,6 +410,10 @@ def install(dat, dev, log=print, trusted=False):
     if not (has_maps(dev) if trusted else is_device(dev)):
         raise RuntimeError(f"{dev} is not a Bryton device")
     bryton_dat.validate(dat)
+    have, new = device_layout(dev), map_layout(dat)
+    if have and have != new:
+        raise RuntimeError(f"this map uses the {new} layout but the device's maps use {have} - "
+                           "build it again for this device")
     up = dev / "MAP" / "Update"
     up.mkdir(exist_ok=True)
     dest = up / dat.name
@@ -379,7 +421,7 @@ def install(dat, dev, log=print, trusted=False):
         free, need = shutil.disk_usage(up).free, dat.stat().st_size
         if free < need + (5 << 20):
             raise RuntimeError(f"not enough room on the device: {need / 1e6:.0f} MB needed, "
-                               f"{free / 1e6:.0f} MB free")
+                               f"{free / 1e6:.0f} MB free - back up, then remove a map you no longer need")
         part = up / (dat.stem + ".part")
         try:
             with open(dat, "rb") as a, open(part, "wb") as b:
@@ -396,5 +438,9 @@ def install(dat, dev, log=print, trusted=False):
         for f in cache.rglob("*"):
             if f.is_file() and not f.is_symlink():
                 f.unlink()
+    region = dat.stem.split("-", 4)[-1]
+    for old in up.glob(f"*-{region}.dat"):
+        if old.name != dat.name:
+            log(f"Another map of the same region is still there: {old.name} - remove it once backed up")
     log(f"Installed {dat.name}")
     return dest

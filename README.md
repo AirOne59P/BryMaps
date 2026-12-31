@@ -56,6 +56,8 @@ Prebuilt Windows/Linux bundles are attached to each
 2. **Back up device maps to disk** first - every file is read back and compared.
 3. Search and select a region (pick the smallest that covers where you ride - smaller is faster
    to build and quicker to load on the device).
+   The map format follows the maps already on the device (Aero 60 and Rider 450 differ, see
+   [docs/FORMAT.md](docs/FORMAT.md)). On a Rider 450, "Cycling" leaves out pavements and car parks.
 4. Riding across a border? **Right-click the neighbouring regions**: they fill the border tiles,
    which are otherwise cut in half in both maps.
 5. **Build this map**, then **Install last build to device**. The map is checked, copied, read
@@ -76,8 +78,9 @@ Same code, no window:
 .venv/bin/python brymaps/cli.py install 260-335-266-341-belgium.dat
 ```
 
-`--pbf` takes a file or a URL when Geofabrik is unreachable. `--detail service` adds service
-roads, `--detail z13` a denser street grid (see [docs/FORMAT.md](docs/FORMAT.md)).
+Without a connected device, choose the format with `--layout P00` (Aero 60) or `--layout U01`
+(Rider 450). `--pbf` takes a file or a URL when Geofabrik is unreachable. Details for `P00`:
+`native`, `service`, `z13`, `z14`; for `U01`: `full`, `bike`.
 
 ## Tests
 
