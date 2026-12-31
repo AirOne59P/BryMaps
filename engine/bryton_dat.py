@@ -1,4 +1,4 @@
-"""Reader for Bryton Aero 60 / Rider 450 MAP .dat containers (magic 'P?xx00')."""
+"""Reader for Bryton Aero 60 / Rider 450 MAP .dat containers (magic 'P?xx00' or 'U?xx01')."""
 import mmap
 import struct
 import zlib
@@ -56,7 +56,7 @@ def parse_section(buf, off):
 
 def parse(buf):
     magic = bytes(buf[:6])
-    if len(buf) < 50 or magic[:1] != b'P' or magic[4:6] != b'00':
+    if len(buf) < 50 or (magic[:1], magic[4:6]) not in ((b'P', b'00'), (b'U', b'01')):
         raise ValueError("not a Bryton map: bad file header")
     ver, b1, b2, b3 = struct.unpack_from('<IIII', buf, 6)
     blocks = []

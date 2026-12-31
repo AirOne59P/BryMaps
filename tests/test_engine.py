@@ -115,3 +115,59 @@ def test_validate_detects_damage(region, tmp_path):
         f.write_bytes(bad)
         with pytest.raises(ValueError):
             bd.validate(f)
+
+
+def test_rider450_layout(region, tmp_path):
+    p = build(region(), tmp_path, layout="U01")
+    data = open(p, "rb").read()
+    assert data[:10] == b"UCTT01\x01\x01\x00\x00"
+    blocks = bd.parse(data)[1]
+    assert [sorted(b.sections) for b in blocks] == [[9, 14], [9, 10, 11, 12], [12]]
+    roads = features(p, 1, 14)
+    assert classes(roads, "transportation") == {"primary", "minor", "service", "path"}
+    assert all({"ramp", "oneway"} <= set(props) for cell in roads.values() for _, props, _ in cell)
+    assert {n for cell in features(p, 3, 12).values() for n, _, _ in cell} == {"water"}
+
+
+def test_fill_covers_the_neighbour_too(region, tmp_path):
+    edge = lambda z: bb.lonlat_to_tms(3.15, 50.7, z)[0]  # noqa: E731
+    west = region("w.mbtiles", only=lambda z, x, y: x <= edge(z))
+    east = region("e.mbtiles", offset=40, only=lambda z, x, y: x >= edge(z))
+    a = features(build(west, tmp_path, neighbours=[east], layout="U01", fill=True), 1, 14)
+    b = features(build(east, tmp_path, neighbours=[west], layout="U01", fill=True), 1, 14)
+    assert set(a) == set(b) and {x for x, _ in a} == set(range(bb.bbox_for(BOUNDS, 14)[0], bb.bbox_for(BOUNDS, 14)[1] + 1))
+
+
+def test_lines_are_cut_to_factory_size_without_gaps():
+    pts = [(i, i % 7) for i in range(1000)]
+    out = [bb.decode_geom(g)[0]["pts"] for g in bb.factory_size(2, bb.encode_geom([{"pts": pts, "closed": False}] * 2), 100)]
+    assert max(map(len, out)) <= 100
+    half = out[:len(out) // 2]
+    assert all(a[-1] == b[0] for a, b in zip(half, half[1:]))
+    assert half[0] + [p for part in half[1:] for p in part[1:]] == pts
+
+
+def test_polygons_are_cut_to_factory_size_and_keep_their_area():
+    import math
+    ring = lambda r, n: [(round(2000 + r * math.cos(2 * math.pi * i / n)), round(2000 + r * math.sin(2 * math.pi * i / n))) for i in range(n)]  # noqa: E731
+    outer, hole = ring(1900, 1500), ring(600, 700)[::-1]
+    assert bb.ring_area(outer) > 0 > bb.ring_area(hole)
+    out = [bb.decode_geom(g) for g in bb.factory_size(3, bb.encode_geom(
+        [{"pts": outer, "closed": True}, {"pts": hole, "closed": True}]), 100)]
+    assert len(out) > 1 and max(sum(len(p["pts"]) for p in f) for f in out) <= bb.MAX_POLY
+    area = sum(bb.ring_area(p["pts"]) for f in out for p in f)
+    assert abs(area / (bb.ring_area(outer) + bb.ring_area(hole)) - 1) < 0.002
+
+
+def test_bike_filter(tmp_path):
+    from conftest import mbtiles, tile
+    line = [(0, 0), (4000, 4000)]
+    way = lambda *p: ("transportation", 2, list(p), line)  # noqa: E731
+    t = tile([way(("class", "path"), ("subclass", "footway")),
+              way(("class", "path"), ("subclass", "footway"), ("bicycle", "yes")),
+              way(("class", "path"), ("subclass", "cycleway")),
+              way(("class", "service"), ("service", "parking_aisle")), way(("class", "service"))])
+    tiles = {(z, *bb.lonlat_to_tms(3.1, 50.7, z)): t for z in (9, 12, 14)}
+    src = mbtiles(tmp_path / "b.mbtiles", tiles)
+    n = lambda **k: len(sum(features(build(src, tmp_path, layout="U01", **k), 1, 14).values(), []))  # noqa: E731
+    assert (n(), n(bike=True)) == (5, 3)

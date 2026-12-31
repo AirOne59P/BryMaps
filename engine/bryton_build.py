@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 
 from mapbox_vector_tile.Mapbox import vector_tile_pb2 as pb
+from shapely.geometry import Polygon, box
 
 import bryton_dat
 
@@ -56,6 +57,36 @@ ARTERIAL = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'rail',
             'ferry', 'raceway', 'transit', 'cable_car'}
 LOCAL = {'minor', 'service'}
 DETAIL_MODES = ('native', 'service', 'z13', 'z14')
+T_BASE_U01 = {'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'track',
+              'path', 'rail', 'transit', 'ferry', 'raceway', 'cable_car'}
+# Layout of the maps found on a Rider 450 ("U...01", October 2018): roads alone in block 1, up to
+# z14, and water/borders in block 3 at z12. "P...00" is the older layout seen on the Aero 60.
+PROFILE_U01 = {
+    ('b1', 9): {
+        'transportation': ({'motorway', 'trunk', 'primary', 'secondary', 'rail'},
+                           ['layer', 'ramp', 'class', 'subclass'], {'ramp', 'layer'}),
+    },
+    ('b1', 14): {
+        'transportation': (T_BASE_U01, ['layer', 'brunnel', 'ramp', 'class', 'subclass', 'service', 'oneway'],
+                           {'layer'}),
+    },
+    ('b2', None): {
+        'place': ({'city', 'town', 'village', 'hamlet', 'suburb', 'island'},
+                  ['rank', 'capital', 'class', 'name'], set()),
+    },
+    ('b3', 12): {
+        'water': ({'ocean', 'lake', 'river'}, ['class'], set()),
+        'waterway': ({'river', 'canal'}, ['name', 'class', 'brunnel'], set()),
+        'boundary': (None, ['admin_level', 'disputed', 'maritime'], set()),
+    },
+}
+LABELS = ('b2', (9, 10, 11, 12))
+LAYOUTS = {   # first letter, last two characters, version word, blocks
+    'P00': (b'P', b'00', 0x001, [('b1', (9, 12)), LABELS, ('b3', (14,))], PROFILE),
+    'U01': (b'U', b'01', 0x101, [('b1', (9, 14)), LABELS, ('b3', (12,))], PROFILE_U01),
+}
+WALK_ONLY = {'footway', 'steps', 'corridor', 'platform'}
+BIKE_OK = {'yes', 'designated', 'permissive'}
 LAYER_ORDER = ['transportation', 'water', 'waterway', 'boundary', 'place']
 
 
@@ -146,6 +177,80 @@ def encode_geom(parts):
     return out
 
 
+# Largest features seen in factory maps: 122 points for a line (29 at z9), 250 for a polygon.
+# Planetiler merges a whole tile's roads into one feature of thousands of points; the device was
+# never fed anything like that, so features are cut back to factory size.
+MAX_LINE, MAX_LINE_Z9, MAX_POLY = 100, 28, 240
+
+
+def ring_area(pts):
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
+
+
+def _split_polygon(rings, limit, depth=0):
+    """[outer, hole...] -> list of the same, each with at most `limit` points."""
+    if sum(len(r) for r in rings) <= limit or depth > 14:
+        return [rings]
+    poly = Polygon(rings[0], [h for h in rings[1:] if len(h) > 2])
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    x0, y0, x1, y1 = poly.bounds if not poly.is_empty else (0, 0, 0, 0)
+    if x1 - x0 < 8 and y1 - y0 < 8:
+        return []
+    if x1 - x0 >= y1 - y0:
+        m = round((x0 + x1) / 2)
+        halves = box(x0, y0, m, y1), box(m, y0, x1, y1)
+    else:
+        m = round((y0 + y1) / 2)
+        halves = box(x0, y0, x1, m), box(x0, m, x1, y1)
+    out = []
+    for h in halves:
+        g = poly.intersection(h)
+        for part in getattr(g, 'geoms', [g]):
+            if part.geom_type != 'Polygon' or part.area < 1:
+                continue
+            sub = []
+            for ring in (part.exterior, *part.interiors):
+                pts = []
+                for x, y in ring.coords[:-1]:
+                    q = (round(x), round(y))
+                    if not pts or pts[-1] != q:
+                        pts.append(q)
+                if len(pts) > 2 and pts[0] == pts[-1]:
+                    pts.pop()
+                if len(pts) > 2 and ring_area(pts):
+                    # outer rings positive, holes negative, whatever the clipping returned
+                    sub.append(pts if (ring_area(pts) > 0) == (not sub) else pts[::-1])
+                elif not sub:
+                    break
+            if sub:
+                out += _split_polygon(sub, limit, depth + 1)
+    return out
+
+
+def factory_size(gtype, geom, max_line):
+    """Split one feature's geometry into single-part geometries of factory size."""
+    parts = decode_geom(geom)
+    if gtype == 2:
+        if len(parts) == 1 and len(parts[0]['pts']) <= max_line:
+            return [geom]
+        step = max_line - 1
+        return [encode_geom([{'pts': p['pts'][i:i + max_line], 'closed': False}])
+                for p in parts for i in range(0, max(1, len(p['pts']) - 1), step)]
+    if gtype == 3:
+        polys = []
+        for p in parts:
+            if len(p['pts']) < 3:
+                continue
+            if ring_area(p['pts']) > 0 or not polys:
+                polys.append([p['pts']])
+            else:
+                polys[-1].append(p['pts'])
+        return [encode_geom([{'pts': r, 'closed': True} for r in rings])
+                for poly in polys for rings in _split_polygon(poly, MAX_POLY)]
+    return [geom]
+
+
 class LayerBuilder:
     def __init__(self, name):
         self.L = pb.tile.layer()
@@ -201,7 +306,16 @@ def filtered_props(L, ft, keys, drop_zero):
     return d.get('class'), out
 
 
-def build_tile(sources, profile):
+def off_bike(L, ft):
+    """Pavements, stairs and platforms where OSM does not say that bikes are welcome, and the
+    aisles of car parks: a large share of a town map, useless on handlebars."""
+    d = {L.keys[ft.tags[k]]: pyval(L.values[ft.tags[k + 1]]) for k in range(0, len(ft.tags), 2)}
+    if d.get('class') == 'path':
+        return ft.type == 3 or (d.get('subclass') in WALK_ONLY and d.get('bicycle') not in BIKE_OK)
+    return d.get('class') == 'service' and d.get('service') in ('parking_aisle', 'driveway', 'drive-through')
+
+
+def build_tile(sources, profile, bike=False, always=(), max_line=0):
     """sources: list of (pb.tile, transform or None) ; transform=(dx, dy, scale) maps child coords."""
     builders = {}
     seen = set() if len(sources) > 1 else None   # overlapping sources repeat border features
@@ -219,6 +333,12 @@ def build_tile(sources, profile):
                     continue
                 if L.name == 'boundary' and dict(props).get('admin_level', 99) > 6:
                     continue
+                if L.name == 'transportation':
+                    if bike and off_bike(L, ft):
+                        continue
+                    if always:      # the device's own tiles spell out ramp=0 and oneway=0
+                        have = {k for k, _ in props}
+                        props += [(k, 0) for k in always if k not in have]
                 geom = list(ft.geometry)
                 if ft.type == 1:
                     # Bryton keeps each point only in its owning tile (no buffer copies)
@@ -250,7 +370,8 @@ def build_tile(sources, profile):
                     seen.add(sig)
                 if L.name not in builders:
                     builders[L.name] = LayerBuilder(L.name)
-                builders[L.name].add(ft.type, geom, props)
+                for g in factory_size(ft.type, geom, max_line) if max_line else [geom]:
+                    builders[L.name].add(ft.type, g, props)
     if not builders:
         return None
     out = pb.tile()
@@ -380,24 +501,28 @@ def z12_sources(src, x, y, mode):
 
 # ---- workers: each process keeps its own read-only connections ----
 _SRCS = []
+_OPTS = ('P00', 'native', False)
 
 
-def _init_worker(paths):
-    global _SRCS
-    _SRCS = [Src(p) for p in paths]
+def _init_worker(paths, opts):
+    global _SRCS, _OPTS
+    _SRCS, _OPTS = [Src(p) for p in paths], opts
 
 
 def _make_record(job):
-    block, z, x, y, mode = job
+    block, z, x, y = job
+    layout, mode, bike = _OPTS
     sources = []
     for src in _SRCS:
-        if block == 'b1' and z == 12:
+        if layout == 'P00' and block == 'b1' and z == 12:
             sources += z12_sources(src, x, y, mode)
         else:
             t = src.tile(z, x, y)
             if t:
                 sources.append((t, None))
-    raw = build_tile(sources, PROFILE[(block, None if block == 'b2' else z)])
+    raw = build_tile(sources, LAYOUTS[layout][4][(block, None if block == 'b2' else z)], bike,
+                     ('ramp', 'oneway') if (layout, block, z) == ('U01', 'b1', 14) else (),
+                     0 if layout == 'P00' else MAX_LINE_Z9 if z == 9 else MAX_LINE)
     return (x, y), gz(raw) if raw else None
 
 
@@ -416,18 +541,28 @@ def check_code(code):
 
 
 def build(src_path, out_dir, name, code, bounds, log=print, z12_mode='native',
-          neighbours=(), workers=None, progress=None):
+          neighbours=(), workers=None, progress=None, layout='P00', bike=False, fill=False):
     """Write the .dat and return its path. The file only gets its final name once it is
-    complete and has been read back successfully."""
+    complete and has been read back successfully.
+
+    fill: also write the neighbours' own cells inside the bounds, like the factory maps do. The
+    device then finds the same content whichever of two overlapping maps it opens.
+    """
+    if layout not in LAYOUTS:
+        raise ValueError(f"unknown map layout {layout!r}")
+    letter, suffix, version, plan, _ = LAYOUTS[layout]
     if z12_mode not in DETAIL_MODES:
         raise ValueError(f"unknown detail mode {z12_mode!r}")
     name, code, bounds = check_name(name), check_code(code), check_bounds(bounds)
     paths = [str(src_path), *map(str, neighbours)]
     bb = {z: bbox_for(bounds, z) for z in (9, 10, 11, 12, 14)}
-    plan = [('b1', (9, 12)), ('b2', (9, 10, 11, 12)), ('b3', (14,))]
-    src = Src(src_path)
-    cells = {z: src.cells(z, bb[z]) for z in bb}
-    src.close()
+    cells = {z: set() for z in bb}
+    for path in paths if fill else paths[:1]:
+        src = Src(path)
+        for z in bb:
+            cells[z].update(src.cells(z, bb[z]))
+        src.close()
+    cells = {z: sorted(c) for z, c in cells.items()}
     total = sum(len(cells[z]) for _, zs in plan for z in zs)
     if not cells[12]:
         raise ValueError("no map data inside these bounds")
@@ -444,12 +579,13 @@ def build(src_path, out_dir, name, code, bounds, log=print, z12_mode='native',
     try:
         if workers > 1:
             # spawn, not fork: the desktop app is multi-threaded (Qt)
-            pool = multiprocessing.get_context('spawn').Pool(workers, _init_worker, (paths,))
+            pool = multiprocessing.get_context('spawn').Pool(
+                workers, _init_worker, (paths, (layout, z12_mode, bike)))
         else:
-            _init_worker(paths)
+            _init_worker(paths, (layout, z12_mode, bike))
         with open(part, 'wb') as f:
             head = bytearray(50)
-            head[0:6] = b'P' + code.encode('ascii') + b'00'
+            head[0:6] = letter + code.encode('ascii') + suffix
             f.write(head)
             offsets = []
             for block, zooms in plan:
@@ -459,7 +595,7 @@ def build(src_path, out_dir, name, code, bounds, log=print, z12_mode='native',
                 f.write(bhdr)
                 for z in zooms:
                     struct.pack_into('<I', bhdr, 36 + 4 * (z - 9), f.tell() - bstart)
-                    jobs = [(block, z, x, y, z12_mode) for x, y in cells[z]]
+                    jobs = [(block, z, x, y) for x, y in cells[z]]
                     recs = pool.imap(_make_record, jobs, chunksize=32) if pool else map(_make_record, jobs)
 
                     def counted(it):
@@ -475,7 +611,7 @@ def build(src_path, out_dir, name, code, bounds, log=print, z12_mode='native',
                 f.seek(bstart)
                 f.write(bhdr)
                 f.seek(end)
-            struct.pack_into('<IIII', head, 6, 1, *offsets)
+            struct.pack_into('<IIII', head, 6, version, *offsets)
             f.seek(0)
             f.write(head)
             f.flush()
