@@ -26,8 +26,9 @@ The Aero 60 / Rider 450 read a container format (`MAP/Preload/*.dat`, `MAP/Updat
 tiles are standard [Mapbox Vector Tiles](https://github.com/mapbox/vector-tile-spec) in the
 OpenMapTiles schema, gzipped and packed behind a small index. BryMaps:
 
-1. downloads the OSM extract for the chosen region (Geofabrik),
-2. renders current vector tiles with [Planetiler](https://github.com/onthegomap/planetiler),
+1. downloads the OSM extract for the chosen region (Geofabrik) and checks its MD5,
+2. renders current vector tiles with [Planetiler](https://github.com/onthegomap/planetiler)
+   (pinned version, SHA-256 checked before it runs),
 3. packs them into the Bryton container (`engine/bryton_build.py`), matching the device's own
    layer set (transportation / water / waterway / boundary / place) and zoom layout.
 
@@ -52,23 +53,36 @@ Prebuilt Windows/Linux bundles are attached to each
 ## Usage
 
 1. Plug the Bryton in over USB (it appears as a `BRYTON` USB drive). BryMaps detects it.
-2. **Back up device maps to disk** first — one click, keep it safe.
-3. Search and select a region (pick the smallest that covers where you ride — smaller is faster
+2. **Back up device maps to disk** first - every file is read back and compared.
+3. Search and select a region (pick the smallest that covers where you ride - smaller is faster
    to build and quicker to load on the device).
-4. **Build this map.** Output goes to the device's `MAP/Update` folder by default, or a folder
-   you choose.
-5. **Install last build to device** (this also clears the device's render cache, which Bryton's
-   own manual instructs after adding a map). Eject before unplugging.
+4. Riding across a border? **Right-click the neighbouring regions**: they fill the border tiles,
+   which are otherwise cut in half in both maps.
+5. **Build this map**, then **Install last build to device**. The map is checked, copied, read
+   back, and the device's render cache is cleared (as Bryton's own manual instructs). Eject
+   before unplugging.
 
 To go back to the original map, restore the folder from your backup.
 
 ## Command line
 
-The build engine runs standalone too:
+Same code, no window:
 
 ```bash
-.venv/bin/python engine/bryton_build.py region.mbtiles \
-    --name nord-pas-de-calais --code CNP --bounds 1.28,49.97,4.27,51.28 --z12 native
+.venv/bin/python brymaps/cli.py list belg
+.venv/bin/python brymaps/cli.py build belgium --with france --out .
+.venv/bin/python brymaps/cli.py check 260-335-266-341-belgium.dat
+.venv/bin/python brymaps/cli.py backup ~/bryton-backup
+.venv/bin/python brymaps/cli.py install 260-335-266-341-belgium.dat
+```
+
+`--pbf` takes a file or a URL when Geofabrik is unreachable. `--detail service` adds service
+roads, `--detail z13` a denser street grid (see [docs/FORMAT.md](docs/FORMAT.md)).
+
+## Tests
+
+```bash
+.venv/bin/pip install pytest && .venv/bin/python -m pytest tests
 ```
 
 ## Credits

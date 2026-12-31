@@ -5,6 +5,7 @@ A PySide6 + QML desktop app (Windows / Linux). Pick an area on the map or a coun
 list, build a Bryton-format .dat, and install it to the device — plus one-click backup of the
 maps currently on the device. Reuses the Sommet (ambit-app) desktop theme and map approach.
 """
+import multiprocessing
 import sys
 from pathlib import Path
 
@@ -43,4 +44,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()   # packaged Windows build: map workers re-run this file
     main()

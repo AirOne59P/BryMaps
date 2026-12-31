@@ -73,11 +73,22 @@ device's own tiles use `int_value`).
 
 `engine/bryton_build.py` produces exactly this from a Planetiler OpenMapTiles `.mbtiles`.
 
-### z12 base-map density (`--z12` mode)
+### z12 base-map density (`--z12` / `--detail`)
 
-- `native` (default): use Planetiler's native z12 tiles. Lightest, renders fastest; town
-  residential streets appear when you zoom to z14.
-- `z13`: merge the 4 z13 children for local streets — restores the medium-zoom street grid at
-  ~1.3× the device's own vertex count.
-- `z14`: merge all 16 z14 children at full detail — most detailed but 2–3× the vertices, slow
-  to render. Not recommended.
+- `native` (default): Planetiler's own z12 tiles. Contains residential and unclassified streets,
+  but **no `service` roads**, which OpenMapTiles only starts at z13. Lightest, renders fastest.
+- `service`: `native` plus the service roads of the 4 z13 children (driveways and parking aisles
+  stay out).
+- `z13`: local streets and service roads both taken from the z13 children - denser geometry,
+  ~1.3x the device's own vertex count.
+- `z14`: all 16 z14 children at full detail - 2-3x the vertices, slow to render. Command line only.
+
+### Water classes
+
+Current OpenMapTiles splits `pond` and `dock` out of `lake`. The device's 2018 schema has no such
+classes, so both are written back as `lake`; `swimming_pool` is dropped.
+
+### Borders
+
+Regional extracts stop at the border, so a tile crossed by it is half empty in both maps. Extra
+sources complete the cells of the main region; features present in several sources are written once.

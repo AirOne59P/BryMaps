@@ -18,15 +18,12 @@ ApplicationWindow {
     property var selRegion: null
     property string outDir: ""
     property string lastDat: ""
+    property var neighbours: []     // regions that complete the border tiles of selRegion
     // navigation: stack of {id, name}; currentParent "" = world root
     property var navStack: []
     property var forwardStack: []
     property string currentParent: ""
 
-    function regionCode(name) {
-        var s = (name || "XX").replace(/[^A-Za-z]/g, "").toUpperCase()
-        return "C" + (s.length >= 2 ? s.substring(0, 2) : "XX")
-    }
     function humanSize(b) {
         if (!b) return ""
         if (b >= 1e9) return (b / 1e9).toFixed(1) + " GB"
@@ -38,11 +35,13 @@ ApplicationWindow {
         if (/^\/[A-Za-z]:/.test(s)) s = s.substring(1)
         return decodeURIComponent(s)
     }
-    function destOrPrompt() {
-        if (win.outDir) return win.outDir
-        if (Backend.devicePath) return Backend.devicePath + "/MAP/Update"
-        outDirDialog.open(); return ""
+    function toggleNeighbour(node) {
+        var kept = win.neighbours.filter(function(n) { return n.id !== node.id })
+        win.neighbours = kept.length < win.neighbours.length ? kept : kept.concat([node])
     }
+
+    // the backend may have loaded the list before this window started listening to its signal
+    Component.onCompleted: if (allRegions.length === 0) allRegions = Backend.regions()
 
     // search text mirrored as a property so the computed model binding tracks it
     property string searchText: ""
@@ -55,8 +54,8 @@ ApplicationWindow {
         function onBuildFinished(ok, msg) {
             status.text = msg
             status.color = ok ? Theme.primary : Theme.error
-            if (ok && msg.indexOf(".dat") >= 0) win.lastDat = msg
         }
+        function onMapBuilt(path, date) { win.lastDat = path }
     }
 
     // Declarative model: recomputed automatically whenever allRegions, currentParent or
@@ -235,6 +234,8 @@ ApplicationWindow {
                         height: 50
                         radius: Theme.radiusSmall
                         property bool selected: win.selRegion && win.selRegion.id === modelData.id
+                        readonly property bool isNeighbour: win.neighbours.some(function(n) { return n.id === modelData.id })
+                        border.width: isNeighbour ? 1 : 0; border.color: Theme.primary
                         color: selected ? Theme.cardNested : (hover.hovered ? Theme.surface : "transparent")
 
                         RowLayout {
@@ -261,6 +262,7 @@ ApplicationWindow {
                             }
                         }
                         HoverHandler { id: hover }
+                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: win.toggleNeighbour(modelData) }
                         TapHandler {
                             acceptedButtons: Qt.LeftButton
                             onSingleTapped: win.selRegion = modelData
@@ -309,14 +311,29 @@ ApplicationWindow {
                         text: qsTr("⚠ Large area — this is a multi-GB download and a long build. Prefer a country or region.")
                         color: Theme.warning; font.pixelSize: Theme.fontSizeCaption
                     }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; visible: win.selRegion !== null
+                        text: win.neighbours.length
+                              ? qsTr("Borders completed with: ") + win.neighbours.map(function(n) { return n.name }).join(", ")
+                              : qsTr("Riding across a border? Right-click the neighbouring regions to fill the border tiles.")
+                        color: Theme.mutedText; font.pixelSize: Theme.fontSizeCaption
+                    }
+                    ComboBox {
+                        id: detail
+                        Layout.fillWidth: true
+                        textRole: "text"; valueRole: "value"
+                        model: [{ value: "native", text: qsTr("Standard detail (fastest)") },
+                                { value: "service", text: qsTr("+ service roads") },
+                                { value: "z13", text: qsTr("Denser streets (slower)") }]
+                    }
                     Button {
                         Layout.fillWidth: true; Layout.topMargin: Theme.spacingSmall
                         text: qsTr("Build this map")
                         enabled: win.selRegion !== null && !Backend.busy
-                        onClicked: {
-                            var dest = win.destOrPrompt(); if (!dest) return
-                            Backend.build_region(win.selRegion.id, dest, win.regionCode(win.selRegion.name))
-                        }
+                        onClicked: Backend.build_region(win.selRegion.id,
+                                       win.neighbours.filter(function(n) { return n.id !== win.selRegion.id })
+                                                     .map(function(n) { return n.id }),
+                                       win.outDir, detail.currentValue)
                     }
                 }
             }
@@ -347,7 +364,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         text: qsTr("Install last build to device")
                         enabled: win.lastDat !== "" && Backend.devicePath !== "" && !Backend.busy
-                        onClicked: Backend.install_to_device(win.lastDat, "true")
+                        onClicked: Backend.install_to_device(win.lastDat)
                     }
                 }
             }
@@ -364,8 +381,7 @@ ApplicationWindow {
                            font.pixelSize: Theme.fontSizeLabel; font.bold: true }
                     Text {
                         Layout.fillWidth: true; elide: Text.ElideMiddle
-                        text: win.outDir || (Backend.devicePath ? Backend.devicePath + "/MAP/Update  (device)"
-                                                                 : qsTr("choose a folder"))
+                        text: win.outDir || qsTr("app folder (then use Install)")
                         color: Theme.mutedText; font.pixelSize: Theme.fontSizeCaption
                     }
                     Button { Layout.fillWidth: true; text: qsTr("Change…"); onClicked: outDirDialog.open() }

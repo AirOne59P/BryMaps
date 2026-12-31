@@ -13,7 +13,7 @@ datas = [
 binaries = []
 # engine/*.py are bundled as data (loaded via sys.path at runtime), so PyInstaller does not
 # see their imports — declare the non-obvious ones the engine needs here.
-hiddenimports = ['mapbox_vector_tile', 'sqlite3', 'gzip', 'zlib']
+hiddenimports = ['mapbox_vector_tile', 'sqlite3', 'gzip', 'zlib', 'mmap', 'multiprocessing', 'argparse']
 for pkg in ('mapbox_vector_tile',):
     d, b, h = collect_all(pkg)
     datas += d
