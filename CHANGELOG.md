@@ -2,8 +2,15 @@
 
 ## 0.2.0 (unreleased)
 
-Not yet confirmed on a Rider 450. With default settings and no pond/dock in the area, the engine
-writes the same bytes as 0.1.0, the version tested on an Aero 60.
+Written with Claude Opus 5.6.
+
+Tested on hardware: France and Belgium maps (`U??01`, full detail) on a Rider 450, on the road while
+following a track. The map follows the position. The track arrows sometimes vanish for a few
+seconds; they already did with the factory maps.
+
+Not tested: dense city centres, the "Cycling" detail on a device, the desktop app on Windows, and
+Aero 60 hardware. For the Aero 60, default settings write the same bytes as 0.1.0 on the test area
+(no pond or dock in it).
 
 ### Rider 450
 - New `U??01` map layout, read from the factory maps of a Rider 450: roads and paths at z14, water

@@ -18,7 +18,7 @@ Windows and Linux desktop app.
 
 > Not affiliated with or endorsed by Bryton. OpenStreetMap data © OpenStreetMap contributors,
 > ODbL. Use at your own risk — always keep the backup BryMaps makes.
-> Vibecoded with Claude, tested on Aero 60
+> Vibecoded with Claude, tested on Aero 60 and Rider 450
 
 ## How it works
 
